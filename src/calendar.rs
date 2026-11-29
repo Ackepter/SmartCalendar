@@ -126,7 +126,7 @@ fn legend(ui: &mut Ui, activities: &[Activity]) {
             ui.spacing_mut().item_spacing.x = 4.;
             let (r, _) = ui.allocate_exact_size(vec2(12., 12.), Sense::hover());
             theme::pixel(ui.painter(), r, fill, edge, 1.5);
-            ui.label(egui::RichText::new(&a.name).size(12.).color(theme::MUTED));
+            ui.label(egui::RichText::new(&a.name).size(12.).color(theme::INK));
         });
     }
 }
@@ -227,7 +227,7 @@ impl App {
             });
             let height = (ui.available_height() - 22.).max(154.);
             self.grid(ui, height);
-            ui.label(egui::RichText::new("Колесо — масштаб  ·  Shift + колесо или средняя кнопка — перемещение  ·  Alt + колесо — дорожки").size(12.).color(theme::MUTED));
+            ui.label(egui::RichText::new("Колесо — масштаб  ·  Shift + колесо или средняя кнопка — перемещение  ·  Alt + колесо — дорожки").size(12.).color(theme::INK));
         });
     }
 
@@ -294,7 +294,7 @@ impl App {
             Align2::LEFT_CENTER,
             "День",
             theme::bold(13.),
-            theme::MUTED,
+            theme::INK,
         );
 
         let pixels_per_hour = track.width() * 60. / zoom.span();
@@ -403,7 +403,7 @@ impl App {
                         Align2::LEFT_CENTER,
                         date.format("%d.%m").to_string(),
                         FontId::monospace(12.),
-                        theme::MUTED,
+                        theme::INK,
                     );
                 } else {
                     ui.painter().text(
@@ -633,9 +633,9 @@ fn status_legend(ui: &mut Ui, icon: [u8; 8], label: &str) {
             r.center() - vec2(4., 4.),
             icon,
             1.,
-            theme::MUTED,
+            theme::INK,
         );
-        ui.label(egui::RichText::new(label).size(12.).color(theme::MUTED));
+        ui.label(egui::RichText::new(label).size(12.).color(theme::INK));
     });
 }
 
@@ -658,6 +658,7 @@ fn paint_moving_card(
     lift: f32,
 ) {
     let mut shadow = theme::pixel_shapes(
+        p,
         rect.translate(vec2(4., 5.) * lift),
         Color32::from_black_alpha((38. * lift) as u8),
         Color32::TRANSPARENT,
@@ -725,18 +726,7 @@ fn event_card(
         color
     };
     let outline = if hover { theme::INK } else { border };
-    let mut shapes = vec![theme::pixel_shapes(card, fill, outline, 2.5)];
-    if card.width() >= 9. {
-        let bar = if event.fact { theme::FACT } else { border };
-        shapes.push(Shape::rect_filled(
-            Rect::from_min_max(
-                card.left_top() + vec2(3., 4.),
-                pos2(card.left() + 5., card.bottom() - 4.),
-            ),
-            0.,
-            bar,
-        ));
-    }
+    let mut shapes = vec![theme::pixel_shapes(p, card, fill, outline, 2.5)];
     if pending && card.width() >= 16. {
         for x in (card.left() as i32 + 6..card.right() as i32 - 4).step_by(6) {
             let y = card.bottom() - 2.;
@@ -780,7 +770,8 @@ fn event_card(
         let group = icon_width + title_width + status_width;
         let left = center.x - group / 2.;
         shapes.push(theme::bit_shape(
-            pos2(left, title_y - icon_width / 2.),
+            p,
+            pos2(left + icon_width / 2., title_y),
             theme::ICONS[activity.icon].1,
             icon_size,
             theme::INK,
@@ -806,7 +797,8 @@ fn event_card(
                 (theme::CHECK, theme::INK)
             };
             shapes.push(theme::bit_shape(
-                pos2(left + group - 8., title_y - 4.),
+                p,
+                pos2(left + group - 4., title_y),
                 bits,
                 1.,
                 ink,

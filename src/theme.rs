@@ -1,9 +1,9 @@
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
 };
+use egui::emath::GuiRounding;
 
-pub const INK: Color32 = rgb(36, 53, 65);
-pub const MUTED: Color32 = rgb(73, 98, 109);
+pub const INK: Color32 = Color32::BLACK;
 pub const EDGE: Color32 = rgb(121, 155, 170);
 pub const PAPER: Color32 = Color32::WHITE;
 pub const GROUND: Color32 = rgb(239, 247, 249);
@@ -91,6 +91,12 @@ pub fn install(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    ctx.tessellation_options_mut(|options| {
+        options.feathering = false;
+        options.prerasterized_discs = false;
+    });
+    ctx.on_end_pass("crisp font atlas", std::sync::Arc::new(upload_crisp_font));
+
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::light();
     let v = &mut style.visuals;
@@ -132,6 +138,21 @@ pub fn install(ctx: &egui::Context) {
         .text_styles
         .insert(TextStyle::Monospace, FontId::monospace(14.));
     ctx.set_style(style);
+}
+
+fn upload_crisp_font(ctx: &egui::Context) {
+    // Upload only new glyphs and preserve the atlas coordinates used by egui.
+    if let Some(mut delta) = ctx.fonts(egui::text::Fonts::font_image_delta) {
+        if let egui::ImageData::Font(image) = &mut delta.image {
+            for pixel in &mut image.pixels {
+                *pixel = if *pixel >= 0.40 { 1. } else { 0. };
+            }
+        }
+        delta.options = egui::TextureOptions::NEAREST;
+        ctx.tex_manager()
+            .write()
+            .set(egui::TextureId::default(), delta);
+    }
 }
 
 fn modula_font() -> Option<Vec<u8>> {
@@ -187,79 +208,85 @@ pub fn text_shape(at: egui::Pos2, align: Align2, galley: std::sync::Arc<egui::Ga
     egui::epaint::TextShape::new(target - bounds.min.to_vec2(), galley, INK).into()
 }
 
-pub fn pixel_shapes(r: Rect, fill: Color32, border: Color32, unit: f32) -> Shape {
-    pixel_frame(r, fill, border, unit, false, None)
-}
-
-fn pixel_frame(
+pub fn pixel_shapes(
+    p: &egui::Painter,
     r: Rect,
     fill: Color32,
     border: Color32,
     unit: f32,
-    square_left: bool,
+) -> Shape {
+    pixel_frame(p, r, fill, border, unit, None)
+}
+
+fn pixel_frame(
+    p: &egui::Painter,
+    r: Rect,
+    fill: Color32,
+    border: Color32,
+    unit: f32,
     tab: Option<Rect>,
 ) -> Shape {
+    let scale = p.pixels_per_point();
+    let r = r.round_to_pixels(scale);
     if !r.is_positive() {
         return Shape::Noop;
     }
-    let s = unit.min(r.width().min(r.height()) / 7.);
-    let (l, t, a, b) = (r.left(), r.top(), r.right(), r.bottom());
-    let mut spots = vec![
-        pos2(if square_left { l } else { l + 2. * s }, t),
-        pos2(a - 2. * s, t),
-        pos2(a - 2. * s, t + s),
-        pos2(a - s, t + s),
-        pos2(a - s, t + 2. * s),
-        pos2(a, t + 2. * s),
-        pos2(a, b - 2. * s),
-        pos2(a - s, b - 2. * s),
-        pos2(a - s, b - s),
-        pos2(a - 2. * s, b - s),
-        pos2(a - 2. * s, b),
-        pos2(l + 2. * s, b),
-        pos2(l + 2. * s, b - s),
-        pos2(l + s, b - s),
-        pos2(l + s, b - 2. * s),
-        pos2(l, b - 2. * s),
-    ];
-    let mut shapes = vec![
-        Shape::rect_filled(r.shrink2(vec2(2. * s, 0.)), 0., fill),
-        Shape::rect_filled(r.shrink2(vec2(s, s)), 0., fill),
-        Shape::rect_filled(r.shrink2(vec2(0., 2. * s)), 0., fill),
-    ];
-    if square_left {
-        shapes.push(Shape::rect_filled(
-            Rect::from_min_size(r.min, vec2(2. * s, 2. * s)),
-            0.,
-            fill,
-        ));
+
+    let pixel = scale.recip();
+    let max_step = (r.width().min(r.height()) / pixel / 7.).floor() * pixel;
+    let step = unit.round_to_pixels(scale).max(pixel).min(max_step);
+    let thickness = (if unit >= 3. { 2_f32 } else { 1_f32 })
+        .round_to_pixels(scale)
+        .max(pixel);
+    let mut mesh = egui::Mesh::default();
+    let square_left = tab.is_some();
+    if border == Color32::TRANSPARENT {
+        stepped_fill(&mut mesh, r, step, square_left, fill);
     } else {
-        spots.extend([
-            pos2(l, t + 2. * s),
-            pos2(l + s, t + 2. * s),
-            pos2(l + s, t + s),
-            pos2(l + 2. * s, t + s),
-        ]);
-    }
-    let stroke = Stroke::new(if unit >= 3. { 2_f32 } else { 1_f32 }, border);
-    if let Some(tab) = tab {
-        let min = tab.left().clamp(l, a - 2. * s);
-        let max = tab.right().clamp(l, a - 2. * s);
-        spots[0] = pos2(max, t);
-        if min > l {
-            spots.extend([pos2(l, t), pos2(min, t)]);
-        } else {
-            spots.push(pos2(l, t));
+        stepped_fill(&mut mesh, r, step, square_left, border);
+        let inside = r.shrink(thickness);
+        if inside.is_positive() {
+            // Both fills use the same step, so the border touches the interior at each corner.
+            let inside_step =
+                step.min((inside.width().min(inside.height()) / pixel / 5.).floor() * pixel);
+            stepped_fill(&mut mesh, inside, inside_step, square_left, fill);
         }
-        shapes.push(Shape::line(spots, stroke));
-    } else {
-        shapes.push(Shape::closed_line(spots, stroke));
+        if let Some(tab) = tab {
+            let left = tab.left().round_to_pixels(scale).max(r.left());
+            let right = tab
+                .right()
+                .round_to_pixels(scale)
+                .min(r.right() - step * 2.);
+            if left < right {
+                mesh.add_colored_rect(
+                    Rect::from_min_max(pos2(left, r.top()), pos2(right, r.top() + thickness)),
+                    fill,
+                );
+            }
+        }
     }
-    Shape::Vec(shapes)
+    Shape::mesh(mesh)
+}
+
+fn stepped_fill(mesh: &mut egui::Mesh, rect: Rect, step: f32, square_left: bool, color: Color32) {
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let u = if square_left { 0. } else { step };
+    for (left, top, right, bottom) in [
+        (l + 2. * u, t, r - 2. * step, t + step),
+        (l + u, t + step, r - step, t + 2. * step),
+        (l, t + 2. * step, r, b - 2. * step),
+        (l + step, b - 2. * step, r - step, b - step),
+        (l + 2. * step, b - step, r - 2. * step, b),
+    ] {
+        let band = Rect::from_min_max(pos2(left, top), pos2(right, bottom));
+        if band.is_positive() {
+            mesh.add_colored_rect(band, color);
+        }
+    }
 }
 
 pub fn pixel(p: &egui::Painter, r: Rect, fill: Color32, edge: Color32, unit: f32) {
-    p.add(pixel_shapes(r, fill, edge, unit));
+    p.add(pixel_shapes(p, r, fill, edge, unit));
 }
 
 pub fn panel<R>(ui: &mut Ui, fill: Color32, run: impl FnOnce(&mut Ui) -> R) -> R {
@@ -276,7 +303,6 @@ fn panel_frame<R>(
     tab: Option<Rect>,
     run: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let shadow = ui.painter().add(Shape::Noop);
     let bg = ui.painter().add(Shape::Noop);
     let response = egui::Frame::new()
         .inner_margin(egui::Margin::same(16))
@@ -289,19 +315,8 @@ fn panel_frame<R>(
     } else {
         response.response.rect.shrink(1.)
     };
-    ui.painter().set(
-        shadow,
-        pixel_frame(
-            r.translate(vec2(2., 3.)),
-            SOFT_EDGE,
-            SOFT_EDGE,
-            4.,
-            tab.is_some(),
-            None,
-        ),
-    );
-    ui.painter()
-        .set(bg, pixel_frame(r, fill, EDGE, 4., tab.is_some(), tab));
+    let p = ui.painter();
+    p.set(bg, pixel_frame(p, r, fill, EDGE, 4., tab));
     response.inner
 }
 
@@ -573,10 +588,25 @@ pub const ICONS: [(&str, [u8; 8]); 20] = [
 ];
 
 pub fn bit_icon(p: &egui::Painter, origin: egui::Pos2, bits: [u8; 8], size: f32, color: Color32) {
-    p.add(bit_shape(origin.round(), bits, size, color));
+    p.add(bit_shape(
+        p,
+        origin + vec2(size, size) * 4.,
+        bits,
+        size,
+        color,
+    ));
 }
 
-pub fn bit_shape(origin: egui::Pos2, bits: [u8; 8], size: f32, color: Color32) -> Shape {
+pub fn bit_shape(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    bits: [u8; 8],
+    size: f32,
+    color: Color32,
+) -> Shape {
+    let scale = p.pixels_per_point();
+    let size = size.round_to_pixels(scale).max(scale.recip());
+    let origin = (center - vec2(size, size) * 4.).round_to_pixels(scale);
     let mut mesh = egui::Mesh::default();
     for (y, row) in bits.into_iter().enumerate() {
         for x in 0..8 {
@@ -593,7 +623,6 @@ pub fn bit_shape(origin: egui::Pos2, bits: [u8; 8], size: f32, color: Color32) -
 pub fn nav(ui: &mut Ui, i: usize, text: &str, selected: bool) -> Response {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
     if selected || response.hovered() || response.has_focus() {
-        pixel(ui.painter(), r.translate(vec2(2., 3.)), PLAN, PLAN, 3.);
         pixel(
             ui.painter(),
             r,
@@ -623,4 +652,34 @@ pub fn nav(ui: &mut Ui, i: usize, text: &str, selected: bool) -> Response {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
     });
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_updates_remain_binary_at_integral_and_fractional_display_scales() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let ctx = egui::Context::default();
+            install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            for text in ["00:00", "Модуль"] {
+                let frame = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| ui.label(text));
+                });
+                let (_, delta) = frame
+                    .textures_delta
+                    .set
+                    .iter()
+                    .find(|(id, _)| *id == egui::TextureId::default())
+                    .unwrap();
+                assert_eq!(delta.options, egui::TextureOptions::NEAREST);
+                let egui::ImageData::Font(image) = &delta.image else {
+                    panic!("font texture expected");
+                };
+                assert!(image.pixels.iter().all(|&alpha| alpha == 0. || alpha == 1.));
+            }
+        }
+    }
 }

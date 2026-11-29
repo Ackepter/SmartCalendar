@@ -4,11 +4,13 @@ use crate::{
 };
 use chrono::{Datelike, NaiveDate, TimeDelta};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct Catalogue {
     tab: usize,
     editor: Option<ActivityEditor>,
+    expanded: BTreeSet<i64>,
     range: Period,
     cached: Option<(i64, i64, [Stats; 2])>,
     selected: Option<i64>,
@@ -226,6 +228,15 @@ impl App {
                 } else {
                     match self.db.save_activity(&editor.draft) {
                         Ok(()) => {
+                            let mut parent = editor.draft.parent;
+                            while let Some(id) = parent {
+                                self.catalogue.expanded.insert(id);
+                                parent = self
+                                    .activities
+                                    .iter()
+                                    .find(|a| a.id == id)
+                                    .and_then(|a| a.parent);
+                            }
                             self.error = None;
                             self.reload_activities();
                             return;
@@ -246,7 +257,14 @@ impl App {
                 }
             });
             ui.add_space(5.);
-            activity_tree(ui, &self.activities, None, 0, &mut self.catalogue.editor);
+            activity_tree(
+                ui,
+                &self.activities,
+                None,
+                0,
+                &mut self.catalogue.expanded,
+                &mut self.catalogue.editor,
+            );
         });
     }
 
@@ -292,7 +310,7 @@ impl App {
                 ("Разница", fact.busy - plan.busy, theme::PAPER),
             ]) {
                 theme::panel(col, fill, |ui| {
-                    ui.label(egui::RichText::new(name).size(13.).color(theme::MUTED));
+                    ui.label(egui::RichText::new(name).size(13.).color(theme::INK));
                     ui.label(theme::label(domain::duration(value), 23.));
                 });
             }
@@ -479,9 +497,13 @@ fn activity_tree(
     activities: &[Activity],
     parent: Option<i64>,
     depth: usize,
+    expanded: &mut BTreeSet<i64>,
     editor: &mut Option<ActivityEditor>,
 ) {
+    const ARROW_RIGHT: [u8; 8] = [0, 0x20, 0x30, 0x38, 0x38, 0x30, 0x20, 0];
+    const ARROW_DOWN: [u8; 8] = [0, 0, 0x7e, 0x7e, 0x3c, 0x18, 0, 0];
     for a in activities.iter().filter(|a| a.parent == parent) {
+        let has_children = activities.iter().any(|child| child.parent == Some(a.id));
         ui.push_id(a.id, |ui| {
             ui.horizontal(|ui| {
                 if depth != 0 {
@@ -489,7 +511,14 @@ fn activity_tree(
                 }
                 let full = ui.available_width();
                 let (r, response) =
-                    ui.allocate_exact_size(vec2((full - 43.).max(80.), 42.), Sense::click());
+                    ui.allocate_exact_size(vec2((full - 43.).max(80.), 42.), Sense::hover());
+                let end_disclosure = pos2(r.left() + 32., r.bottom());
+                let title_area = Rect::from_min_max(pos2(end_disclosure.x, r.top()), r.max);
+                let response = ui.interact(
+                    if has_children { title_area } else { r },
+                    response.id.with("edit"),
+                    Sense::click(),
+                );
                 let (fill, edge) = theme::swatch(a.id, a.swatch);
                 theme::pixel(
                     ui.painter(),
@@ -499,10 +528,41 @@ fn activity_tree(
                     } else {
                         theme::PAPER
                     },
-                    theme::SOFT_EDGE,
+                    theme::EDGE,
                     3.,
                 );
-                let sq = Rect::from_center_size(r.left_center() + vec2(22., 0.), vec2(26., 26.));
+                if has_children {
+                    let button = Rect::from_min_max(
+                        pos2(r.left() + 3., r.top() + 3.),
+                        end_disclosure - vec2(1., 3.),
+                    );
+                    let disclosure =
+                        ui.interact(button, response.id.with("disclosure"), Sense::click());
+                    if disclosure.clicked() && !expanded.remove(&a.id) {
+                        expanded.insert(a.id);
+                    }
+                    let open = expanded.contains(&a.id);
+                    if disclosure.hovered() || disclosure.has_focus() {
+                        theme::pixel(ui.painter(), button, theme::SIDE, theme::EDGE, 2.);
+                    }
+                    theme::bit_icon(
+                        ui.painter(),
+                        button.center() - vec2(8., 8.),
+                        if open { ARROW_DOWN } else { ARROW_RIGHT },
+                        2.,
+                        theme::INK,
+                    );
+                    let caption = if open {
+                        "Свернуть подактивности"
+                    } else {
+                        "Раскрыть подактивности"
+                    };
+                    disclosure.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, caption)
+                    });
+                    disclosure.on_hover_text(caption);
+                }
+                let sq = Rect::from_center_size(r.left_center() + vec2(48., 0.), vec2(26., 26.));
                 theme::pixel(ui.painter(), sq, fill, edge, 2.);
                 theme::bit_icon(
                     ui.painter(),
@@ -519,9 +579,9 @@ fn activity_tree(
                 } else {
                     a.name.clone()
                 };
-                let caption = theme::fitted_text(&clip, r.width() - 92., &text, theme::bold(15.));
+                let caption = theme::fitted_text(&clip, r.width() - 128., &text, theme::bold(15.));
                 clip.add(theme::text_shape(
-                    r.center(),
+                    r.center() + vec2(9., 0.),
                     Align2::CENTER_CENTER,
                     caption,
                 ));
@@ -541,7 +601,9 @@ fn activity_tree(
                 }
             });
         });
-        activity_tree(ui, activities, Some(a.id), depth + 1, editor);
+        if expanded.contains(&a.id) && has_children {
+            activity_tree(ui, activities, Some(a.id), depth + 1, expanded, editor);
+        }
     }
 }
 
@@ -574,7 +636,7 @@ fn summary_tile(ui: &mut Ui, a: &Activity, p: i64, f: i64, active: bool) -> egui
         pos2(left, r.top() + 12.),
         theme::ICONS[a.icon].1,
         1.5,
-        edge,
+        theme::INK,
     );
     painter.add(theme::text_shape(
         pos2(left + 18., r.top() + 18.),

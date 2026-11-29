@@ -79,13 +79,6 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(5.);
         let (logo, _) = ui.allocate_exact_size(vec2(42., 42.), Sense::hover());
-        theme::pixel(
-            ui.painter(),
-            logo.translate(vec2(2., 3.)),
-            theme::PLAN,
-            theme::PLAN,
-            4.,
-        );
         theme::pixel(ui.painter(), logo, theme::PAPER, theme::INK, 4.);
         theme::bit_icon(
             ui.painter(),
@@ -112,7 +105,7 @@ impl App {
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.label(RichText::new("Демо-данные").size(12.).color(theme::MUTED))
+            ui.label(RichText::new("Демо-данные").size(12.).color(theme::INK))
                 .on_hover_text("Изменения доступны до закрытия приложения.");
             let (r, _) = ui.allocate_exact_size(vec2(125., 1.), Sense::hover());
             ui.painter().line_segment(
@@ -175,6 +168,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Умное расписание",
         eframe::NativeOptions {
+            multisampling: 0,
+            dithering: false,
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1250., 760.])
                 .with_min_inner_size([820., 560.]),
@@ -310,5 +305,40 @@ mod tests {
         assert_eq!(position(&zoomed, "Календарь"), nav);
         assert_eq!(position(&zoomed, "Пн"), monday);
         position(&zoomed, "2,6×");
+    }
+
+    #[test]
+    fn activities_can_expand_and_collapse_without_opening_the_editor() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = App::new().unwrap();
+        app.section = 1;
+        let output = frame(&ctx, &mut app, vec![]);
+        let visible = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|item|
+            matches!(&item.shape, Shape::Text(text) if text.galley.job.text == "Математика")
+        )
+        };
+        assert!(!visible(&output));
+        let start = output
+            .shapes
+            .iter()
+            .find_map(|item| match &item.shape {
+                Shape::Text(text) if text.galley.job.text == "Ваши активности" => {
+                    Some(text.pos.x)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let arrow = pos2(start + 17., position(&output, "Учёба").y);
+        click(&ctx, &mut app, arrow);
+        let output = frame(&ctx, &mut app, vec![]);
+        assert!(visible(&output));
+        click(&ctx, &mut app, arrow);
+        let output = frame(&ctx, &mut app, vec![]);
+        assert!(!visible(&output));
+        position(&output, "Ваши активности");
+        click(&ctx, &mut app, position(&output, "Учёба"));
+        position(&frame(&ctx, &mut app, vec![]), "Редактирование активности");
     }
 }
