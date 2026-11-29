@@ -24,14 +24,12 @@ impl Point {
         ui.label(theme::label(label, 14.));
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.date)
-                    .desired_width(100.)
-                    .hint_text("ДД.ММ.ГГГГ"),
+                theme::centered_field(&mut self.date, 108., "ДД.ММ.ГГГГ")
+                    .font(egui::TextStyle::Monospace),
             );
             ui.add(
-                egui::TextEdit::singleline(&mut self.time)
-                    .desired_width(60.)
-                    .hint_text("ЧЧ:ММ"),
+                theme::centered_field(&mut self.time, 66., "ЧЧ:ММ")
+                    .font(egui::TextStyle::Monospace),
             );
         });
     }
@@ -120,23 +118,22 @@ impl App {
             if !f.fact && f.original.is_none() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Повтор");
-                    egui::ComboBox::from_id_salt("repeat")
-                        .selected_text(["Однократно", "Ежедневно", "Еженедельно"][f.repeat])
-                        .show_ui(ui, |ui| {
-                            for (i, name) in ["Однократно", "Ежедневно", "Еженедельно"]
-                                .into_iter()
-                                .enumerate()
-                            {
-                                ui.selectable_value(&mut f.repeat, i, name);
-                            }
-                        });
+                    let options = ["Однократно", "Ежедневно", "Еженедельно"];
+                    theme::select(
+                        ui,
+                        "repeat",
+                        180.,
+                        options[f.repeat],
+                        &mut f.repeat,
+                        options.into_iter().enumerate(),
+                    );
                     if f.repeat != 0 {
                         ui.small("Демо · по одному интервалу на вхождение");
                     }
                 });
             }
             if f.fact {
-                ui.checkbox(&mut f.split, "Разбить на два занятия");
+                theme::checkbox(ui, &mut f.split, "Разбить на два занятия");
                 if f.split {
                     ui.horizontal_wrapped(|ui| {
                         ui.vertical(|ui| f.middle.ui(ui, "Начало второй части"));
@@ -277,12 +274,15 @@ fn activity_picker(ui: &mut Ui, id: &str, activities: &[Activity], selected: &mu
         .iter()
         .find(|a| a.id == *selected)
         .map_or("Выберите активность", |a| &a.name);
-    egui::ComboBox::from_id_salt(id)
-        .width(220.)
-        .selected_text(name)
-        .show_ui(ui, |ui| {
-            for a in activities.iter().filter(|a| !a.archived) {
-                ui.selectable_value(selected, a.id, &a.name);
-            }
-        });
+    theme::select(
+        ui,
+        id,
+        220.,
+        name,
+        selected,
+        activities
+            .iter()
+            .filter(|a| !a.archived)
+            .map(|a| (a.id, a.name.as_str())),
+    );
 }

@@ -37,18 +37,16 @@ impl Period {
         if self.start.is_empty() && self.end.is_empty() {
             self.set(week, crate::week_end(week));
         }
+        ui.label(theme::label("Период", 14.));
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::label("Период", 14.));
             ui.add(
-                egui::TextEdit::singleline(&mut self.start)
-                    .desired_width(91.)
-                    .hint_text("ДД.ММ.ГГГГ"),
+                theme::centered_field(&mut self.start, 108., "ДД.ММ.ГГГГ")
+                    .font(egui::TextStyle::Monospace),
             );
             ui.label("—");
             ui.add(
-                egui::TextEdit::singleline(&mut self.end)
-                    .desired_width(91.)
-                    .hint_text("ДД.ММ.ГГГГ"),
+                theme::centered_field(&mut self.end, 108., "ДД.ММ.ГГГГ")
+                    .font(egui::TextStyle::Monospace),
             );
             if theme::button(ui, "Неделя", theme::SIDE).clicked() {
                 self.set(week, crate::week_end(week));
@@ -73,25 +71,24 @@ impl Period {
 
 impl App {
     pub fn activities_ui(&mut self, ui: &mut Ui) {
-        theme::tabs(ui, &["Управление", "Статистика"], &mut self.catalogue.tab);
-        ui.add_space(-8.);
+        let active = theme::tabs(ui, &["Управление", "Статистика"], &mut self.catalogue.tab);
         let tab = self.catalogue.tab;
         egui::ScrollArea::vertical()
             .id_salt(("activity-pages", tab))
             .show(ui, |ui| {
                 if tab == 0 {
-                    self.manage_ui(ui);
+                    self.manage_ui(ui, active);
                 } else {
-                    self.stats_ui(ui);
+                    self.stats_ui(ui, active);
                 }
             });
     }
 
-    fn manage_ui(&mut self, ui: &mut Ui) {
+    fn manage_ui(&mut self, ui: &mut Ui, active: egui::Rect) {
         if let Some(mut editor) = self.catalogue.editor.take() {
             let mut save = false;
             let mut cancel = false;
-            theme::panel(ui, theme::PAPER, |ui| {
+            theme::page_panel(ui, active, |ui| {
                 ui.label(theme::label(
                     if editor.draft.id == 0 {
                         "Новая активность"
@@ -120,15 +117,18 @@ impl App {
                             && !domain::contains_activity(&self.activities, other.id, a.id)
                     })
                     .collect();
-                egui::ComboBox::from_id_salt("group")
-                    .selected_text(name)
-                    .width(220.)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut a.parent, None, "Без группы");
-                        for other in choices {
-                            ui.selectable_value(&mut a.parent, Some(other.id), &other.name);
-                        }
-                    });
+                theme::select(
+                    ui,
+                    "group",
+                    220.,
+                    name,
+                    &mut a.parent,
+                    std::iter::once((None, "Без группы")).chain(
+                        choices
+                            .into_iter()
+                            .map(|other| (Some(other.id), other.name.as_str())),
+                    ),
+                );
                 ui.label(theme::label("Цвет карточки", 14.));
                 ui.horizontal_wrapped(|ui| {
                     if theme::button(
@@ -158,11 +158,11 @@ impl App {
                             3.,
                         );
                         if a.swatch == Some(i) {
-                            ui.painter().text(
-                                r.center(),
-                                Align2::CENTER_CENTER,
-                                "✓",
-                                theme::bold(13.),
+                            theme::bit_icon(
+                                ui.painter(),
+                                r.center() - vec2(6., 6.),
+                                theme::CHECK,
+                                1.5,
                                 theme::INK,
                             );
                         }
@@ -209,7 +209,7 @@ impl App {
                     }
                 });
                 if a.id != 0 {
-                    ui.checkbox(&mut a.archived, "В архиве");
+                    theme::checkbox(ui, &mut a.archived, "В архиве");
                 }
                 ui.horizontal(|ui| {
                     save = theme::button(ui, "Сохранить", theme::SIDE).clicked();
@@ -237,7 +237,7 @@ impl App {
             self.catalogue.editor = Some(editor);
             return;
         }
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::label("Ваши активности", 26.));
                 ui.add_space(12.);
@@ -250,10 +250,10 @@ impl App {
         });
     }
 
-    fn stats_ui(&mut self, ui: &mut Ui) {
+    fn stats_ui(&mut self, ui: &mut Ui, active: egui::Rect) {
         let state = &mut self.catalogue;
         let mut bounds = None;
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             ui.label(theme::label("Статистика времени", 26.));
             state.range.ui(ui, self.week);
             bounds = state.range.bounds();
@@ -398,10 +398,24 @@ impl App {
             } else {
                 format!("{} одновременно", domain::duration(mode.overlap))
             };
-            ui.add(
-                egui::ProgressBar::new(mode.overlap as f32 / mode.busy.max(1) as f32)
-                    .fill(theme::FACT)
-                    .text(text),
+            let caption = ui
+                .painter()
+                .layout_no_wrap(text, theme::bold(14.), theme::INK);
+            let (badge, _) =
+                ui.allocate_exact_size(vec2(caption.size().x + 24., 31.), Sense::hover());
+            theme::pixel(ui.painter(), badge.shrink(1.), theme::ROSE, theme::FACT, 3.);
+            ui.painter().add(theme::text_shape(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                caption,
+            ));
+            let fraction = mode.overlap as f32 / mode.busy.max(1) as f32;
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+            ui.painter().rect_filled(bar, 0., theme::SOFT_EDGE);
+            ui.painter().rect_filled(
+                Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+                0.,
+                theme::FACT,
             );
             if let Some(id) = state.selected {
                 let name = |id| {
@@ -410,14 +424,17 @@ impl App {
                         .find(|a| a.id == id)
                         .map_or("", |a| a.name.as_str())
                 };
-                egui::ComboBox::from_id_salt("overlap-filter")
-                    .selected_text(state.pair.map_or("Все сочетания", name))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.pair, None, "Все сочетания");
-                        for a in self.activities.iter().filter(|a| !a.archived && a.id != id) {
-                            ui.selectable_value(&mut state.pair, Some(a.id), &a.name);
-                        }
-                    });
+                let caption = state.pair.map_or("Все сочетания", name);
+                let choices = self.activities.iter().filter(|a| !a.archived && a.id != id);
+                theme::select(
+                    ui,
+                    "overlap-filter",
+                    190.,
+                    caption,
+                    &mut state.pair,
+                    std::iter::once((None, "Все сочетания"))
+                        .chain(choices.map(|a| (Some(a.id), a.name.as_str()))),
+                );
                 let mut pairs: Vec<_> = mode
                     .pairs
                     .iter()
@@ -502,13 +519,12 @@ fn activity_tree(
                 } else {
                     a.name.clone()
                 };
-                clip.text(
-                    r.left_center() + vec2(44., 0.),
-                    Align2::LEFT_CENTER,
-                    text,
-                    theme::bold(15.),
-                    theme::INK,
-                );
+                let caption = theme::fitted_text(&clip, r.width() - 92., &text, theme::bold(15.));
+                clip.add(theme::text_shape(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    caption,
+                ));
                 if response.on_hover_text("Редактировать активность").clicked()
                 {
                     *editor = Some(ActivityEditor {
@@ -550,38 +566,40 @@ fn summary_tile(ui: &mut Ui, a: &Activity, p: i64, f: i64, active: bool) -> egui
     let painter = ui
         .painter()
         .with_clip_rect(r.shrink(6.).intersect(ui.clip_rect()));
+    let center = r.center();
+    let title = theme::fitted_text(&painter, r.width() - 45., &a.name, theme::bold(15.));
+    let left = center.x - (18. + title.mesh_bounds.width().max(0.)) / 2.;
     theme::bit_icon(
         &painter,
-        r.min + vec2(12., 12.),
+        pos2(left, r.top() + 12.),
         theme::ICONS[a.icon].1,
         1.5,
         edge,
     );
-    painter.text(
-        r.min + vec2(31., 9.),
-        Align2::LEFT_TOP,
-        &a.name,
-        theme::bold(15.),
-        theme::INK,
-    );
-    painter.text(
-        r.min + vec2(12., 34.),
-        Align2::LEFT_TOP,
-        format!(
-            "План {} · Факт {}",
-            domain::duration(p),
-            domain::duration(f)
+    painter.add(theme::text_shape(
+        pos2(left + 18., r.top() + 18.),
+        Align2::LEFT_CENTER,
+        title,
+    ));
+    for (dy, text) in [
+        (
+            40.,
+            format!(
+                "План {} · Факт {}",
+                domain::duration(p),
+                domain::duration(f)
+            ),
         ),
-        FontId::proportional(12.),
-        theme::INK,
-    );
-    painter.text(
-        r.min + vec2(12., 54.),
-        Align2::LEFT_TOP,
-        format!("Разница {}", domain::duration(f - p)),
-        FontId::proportional(12.),
-        theme::MUTED,
-    );
+        (61., format!("Разница {}", domain::duration(f - p))),
+    ] {
+        let caption =
+            theme::fitted_text(&painter, r.width() - 14., &text, FontId::proportional(12.));
+        painter.add(theme::text_shape(
+            pos2(center.x, r.top() + dy),
+            Align2::CENTER_CENTER,
+            caption,
+        ));
+    }
     response
 }
 

@@ -54,46 +54,43 @@ pub fn swatch(id: i64, choice: Option<usize>) -> (Color32, Color32) {
 
 pub fn install(ctx: &egui::Context) {
     use egui::{CornerRadius, FontFamily, Margin, TextStyle};
+    let mut fonts = egui::FontDefinitions::default();
+    let bold_family = FontFamily::Name("bold".into());
     if let Some(root) = std::env::var_os("WINDIR") {
         let dir = std::path::PathBuf::from(root).join("Fonts");
-        let mut fonts = egui::FontDefinitions::default();
         for (file, family) in [
             ("segoeui.ttf", FontFamily::Proportional),
             ("consola.ttf", FontFamily::Monospace),
+            ("segoeuib.ttf", bold_family.clone()),
         ] {
             if let Ok(bytes) = std::fs::read(dir.join(file)) {
+                let entries = fonts.families.entry(family).or_default();
                 fonts
                     .font_data
                     .insert(file.into(), egui::FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .insert(0, file.into());
+                entries.insert(0, file.into());
             }
         }
-        if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
-            fonts
-                .font_data
-                .insert("bold".into(), egui::FontData::from_owned(bytes).into());
-            let mut bold = vec!["bold".into()];
-            bold.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
-            fonts.families.insert(FontFamily::Name("bold".into()), bold);
-        } else {
-            fonts.families.insert(
-                FontFamily::Name("bold".into()),
-                fonts.families[&FontFamily::Proportional].clone(),
-            );
-        }
-        ctx.set_fonts(fonts);
-    } else {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.families.insert(
-            FontFamily::Name("bold".into()),
-            fonts.families[&FontFamily::Proportional].clone(),
-        );
-        ctx.set_fonts(fonts);
     }
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    fonts
+        .families
+        .entry(bold_family.clone())
+        .or_default()
+        .extend(fallback);
+    if let Some(bytes) = modula_font() {
+        fonts
+            .font_data
+            .insert("Modula".into(), egui::FontData::from_owned(bytes).into());
+        for family in [FontFamily::Proportional, FontFamily::Monospace, bold_family] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "Modula".into());
+        }
+    }
+    ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::light();
     let v = &mut style.visuals;
@@ -137,6 +134,29 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+fn modula_font() -> Option<Vec<u8>> {
+    use std::{env, fs, path::PathBuf};
+    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let windows = env::var_os("WINDIR").map(PathBuf::from);
+    let folders = [
+        env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(PathBuf::from)),
+        local
+            .as_ref()
+            .map(|p| p.join("SmartCalendar").join("Fonts")),
+        local
+            .as_ref()
+            .map(|p| p.join("Microsoft").join("Windows").join("Fonts")),
+        windows.as_ref().map(|p| p.join("Fonts")),
+    ];
+    folders
+        .into_iter()
+        .flatten()
+        .flat_map(|p| ["Modula.otf", "Modula.ttf"].map(|name| p.join(name)))
+        .find_map(|path| fs::read(path).ok())
+}
+
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name("bold".into()))
 }
@@ -144,24 +164,48 @@ pub fn label(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(bold(size)).color(INK)
 }
 
-pub fn line(painter: &egui::Painter, bounds: Rect, text: &str, font: FontId) {
-    let mut job = egui::text::LayoutJob::simple(text.into(), font, INK, bounds.width().max(1.));
+pub fn fitted_text(
+    painter: &egui::Painter,
+    width: f32,
+    text: &str,
+    font: FontId,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.into(), font, INK, width.max(1.));
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
-    let galley = painter.layout_job(job);
-    let origin = pos2(bounds.left(), bounds.center().y - galley.size().y / 2.);
-    painter.galley(origin, galley, INK);
+    painter.layout_job(job)
+}
+
+pub fn text_shape(at: egui::Pos2, align: Align2, galley: std::sync::Arc<egui::Galley>) -> Shape {
+    let bounds = if galley.mesh_bounds.is_finite() && galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        Rect::from_min_size(egui::Pos2::ZERO, galley.size())
+    };
+    let target = align.anchor_size(at, bounds.size()).min;
+    egui::epaint::TextShape::new(target - bounds.min.to_vec2(), galley, INK).into()
 }
 
 pub fn pixel_shapes(r: Rect, fill: Color32, border: Color32, unit: f32) -> Shape {
+    pixel_frame(r, fill, border, unit, false, None)
+}
+
+fn pixel_frame(
+    r: Rect,
+    fill: Color32,
+    border: Color32,
+    unit: f32,
+    square_left: bool,
+    tab: Option<Rect>,
+) -> Shape {
     if !r.is_positive() {
         return Shape::Noop;
     }
     let s = unit.min(r.width().min(r.height()) / 7.);
     let (l, t, a, b) = (r.left(), r.top(), r.right(), r.bottom());
-    let spots = vec![
-        pos2(l + 2. * s, t),
+    let mut spots = vec![
+        pos2(if square_left { l } else { l + 2. * s }, t),
         pos2(a - 2. * s, t),
         pos2(a - 2. * s, t + s),
         pos2(a - s, t + s),
@@ -177,20 +221,41 @@ pub fn pixel_shapes(r: Rect, fill: Color32, border: Color32, unit: f32) -> Shape
         pos2(l + s, b - s),
         pos2(l + s, b - 2. * s),
         pos2(l, b - 2. * s),
-        pos2(l, t + 2. * s),
-        pos2(l + s, t + 2. * s),
-        pos2(l + s, t + s),
-        pos2(l + 2. * s, t + s),
     ];
-    Shape::Vec(vec![
+    let mut shapes = vec![
         Shape::rect_filled(r.shrink2(vec2(2. * s, 0.)), 0., fill),
         Shape::rect_filled(r.shrink2(vec2(s, s)), 0., fill),
         Shape::rect_filled(r.shrink2(vec2(0., 2. * s)), 0., fill),
-        Shape::closed_line(
-            spots,
-            Stroke::new(if unit >= 3. { 2_f32 } else { 1_f32 }, border),
-        ),
-    ])
+    ];
+    if square_left {
+        shapes.push(Shape::rect_filled(
+            Rect::from_min_size(r.min, vec2(2. * s, 2. * s)),
+            0.,
+            fill,
+        ));
+    } else {
+        spots.extend([
+            pos2(l, t + 2. * s),
+            pos2(l + s, t + 2. * s),
+            pos2(l + s, t + s),
+            pos2(l + 2. * s, t + s),
+        ]);
+    }
+    let stroke = Stroke::new(if unit >= 3. { 2_f32 } else { 1_f32 }, border);
+    if let Some(tab) = tab {
+        let min = tab.left().clamp(l, a - 2. * s);
+        let max = tab.right().clamp(l, a - 2. * s);
+        spots[0] = pos2(max, t);
+        if min > l {
+            spots.extend([pos2(l, t), pos2(min, t)]);
+        } else {
+            spots.push(pos2(l, t));
+        }
+        shapes.push(Shape::line(spots, stroke));
+    } else {
+        shapes.push(Shape::closed_line(spots, stroke));
+    }
+    Shape::Vec(shapes)
 }
 
 pub fn pixel(p: &egui::Painter, r: Rect, fill: Color32, edge: Color32, unit: f32) {
@@ -198,6 +263,19 @@ pub fn pixel(p: &egui::Painter, r: Rect, fill: Color32, edge: Color32, unit: f32
 }
 
 pub fn panel<R>(ui: &mut Ui, fill: Color32, run: impl FnOnce(&mut Ui) -> R) -> R {
+    panel_frame(ui, fill, None, run)
+}
+
+pub fn page_panel<R>(ui: &mut Ui, tab: Rect, run: impl FnOnce(&mut Ui) -> R) -> R {
+    panel_frame(ui, PAPER, Some(tab), run)
+}
+
+fn panel_frame<R>(
+    ui: &mut Ui,
+    fill: Color32,
+    tab: Option<Rect>,
+    run: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let shadow = ui.painter().add(Shape::Noop);
     let bg = ui.painter().add(Shape::Noop);
     let response = egui::Frame::new()
@@ -206,18 +284,31 @@ pub fn panel<R>(ui: &mut Ui, fill: Color32, run: impl FnOnce(&mut Ui) -> R) -> R
             ui.set_min_width(ui.available_width());
             run(ui)
         });
-    let r = response.response.rect.shrink(1.);
+    let r = if tab.is_some() {
+        response.response.rect
+    } else {
+        response.response.rect.shrink(1.)
+    };
     ui.painter().set(
         shadow,
-        pixel_shapes(r.translate(vec2(2., 3.)), SOFT_EDGE, SOFT_EDGE, 4.),
+        pixel_frame(
+            r.translate(vec2(2., 3.)),
+            SOFT_EDGE,
+            SOFT_EDGE,
+            4.,
+            tab.is_some(),
+            None,
+        ),
     );
-    ui.painter().set(bg, pixel_shapes(r, fill, EDGE, 4.));
+    ui.painter()
+        .set(bg, pixel_frame(r, fill, EDGE, 4., tab.is_some(), tab));
     response.inner
 }
 
 pub fn button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
     let galley = ui.painter().layout_no_wrap(text.into(), bold(14.), INK);
-    let (r, response) = ui.allocate_exact_size(vec2(galley.size().x + 22., 32.), Sense::click());
+    let (r, response) =
+        ui.allocate_exact_size(vec2((galley.size().x + 22.).max(32.), 32.), Sense::click());
     let active = response.hovered() || response.has_focus();
     let fill = if active {
         fill.lerp_to_gamma(PLAN, 0.25)
@@ -232,12 +323,13 @@ pub fn button(ui: &mut Ui, text: &str, fill: Color32) -> Response {
         3.,
     );
     ui.painter()
-        .galley(r.center() - galley.size() / 2., galley, INK);
+        .add(text_shape(r.center(), Align2::CENTER_CENTER, galley));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
     response
 }
 
-pub fn tabs(ui: &mut Ui, labels: &[&str], selected: &mut usize) {
+pub fn tabs(ui: &mut Ui, labels: &[&str], selected: &mut usize) -> Rect {
+    let mut entries = Vec::with_capacity(labels.len());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.;
         for (i, &text) in labels.iter().enumerate() {
@@ -247,52 +339,175 @@ pub fn tabs(ui: &mut Ui, labels: &[&str], selected: &mut usize) {
             if response.clicked() {
                 *selected = i;
             }
-            let active = *selected == i;
-            let fill = if active {
-                PAPER
-            } else if response.hovered() {
-                SIDE
-            } else {
-                GROUND
-            };
-            let border = if active { EDGE } else { SOFT_EDGE };
-            pixel(ui.painter(), r.shrink(1.), fill, border, 4.);
-            if active {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        pos2(r.left() + 2., r.bottom() - 9.),
-                        pos2(r.right() - 2., r.bottom() + 2.),
-                    ),
-                    0.,
-                    PAPER,
-                );
-                ui.painter().line_segment(
-                    [
-                        pos2(r.left() + 1., r.bottom() - 9.),
-                        pos2(r.left() + 1., r.bottom() + 1.),
-                    ],
-                    Stroke::new(2_f32, EDGE),
-                );
-                ui.painter().line_segment(
-                    [
-                        pos2(r.right() - 1., r.bottom() - 9.),
-                        pos2(r.right() - 1., r.bottom() + 1.),
-                    ],
-                    Stroke::new(2_f32, EDGE),
-                );
-                ui.painter().rect_filled(
-                    Rect::from_center_size(pos2(r.center().x, r.top() + 2.), vec2(18., 4.)),
-                    0.,
-                    if i == 1 { FACT } else { PLAN },
-                );
-            }
-            ui.painter()
-                .galley(r.center() - galley.size() / 2., galley, INK);
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, text)
-            });
+            entries.push((text, galley, r, response));
         }
     });
+    let active_rect = entries[*selected].2;
+    for (i, (text, galley, r, response)) in entries.into_iter().enumerate() {
+        let active = *selected == i;
+        let fill = if active {
+            PAPER
+        } else if response.hovered() || response.has_focus() {
+            SIDE
+        } else {
+            GROUND
+        };
+        let bottom = r.bottom() + if active { 1. } else { -3. };
+        let p = ui.painter();
+        p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), bottom)), 0., fill);
+        if active {
+            p.rect_filled(
+                Rect::from_center_size(pos2(r.center().x, r.top() + 2.), vec2(18., 4.)),
+                0.,
+                if i == 1 { FACT } else { PLAN },
+            );
+        }
+        p.add(text_shape(r.center(), Align2::CENTER_CENTER, galley));
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, text)
+        });
+    }
+    ui.add_space(-ui.spacing().item_spacing.y);
+    active_rect
+}
+
+pub const CHECK: [u8; 8] = [0, 0, 0x03, 0x06, 0x8c, 0xd8, 0x70, 0x20];
+pub const PENDING: [u8; 8] = [0x38, 0x6c, 0x0c, 0x18, 0x30, 0x30, 0, 0x30];
+
+pub fn checkbox(ui: &mut Ui, value: &mut bool, caption: &str) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(caption.into(), FontId::proportional(15.), INK);
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(29. + galley.size().x, 30.), Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    let p = ui.painter();
+    let mark = Rect::from_center_size(rect.left_center() + vec2(10., 0.), vec2(18., 18.));
+    let fill = if *value || response.hovered() {
+        SIDE
+    } else {
+        PAPER
+    };
+    pixel(
+        p,
+        mark,
+        fill,
+        if response.has_focus() { INK } else { EDGE },
+        2.,
+    );
+    if *value {
+        bit_icon(p, mark.center() - vec2(6., 6.), CHECK, 1.5, INK);
+    }
+    p.add(text_shape(
+        rect.left_center() + vec2(26., 0.),
+        Align2::LEFT_CENTER,
+        galley,
+    ));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, caption)
+    });
+    response
+}
+
+pub fn centered_field<'a>(value: &'a mut String, width: f32, hint: &str) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(value)
+        .desired_width(width)
+        .min_size(vec2(width, 32.))
+        .horizontal_align(egui::Align::Center)
+        .vertical_align(egui::Align::Center)
+        .hint_text(hint)
+}
+
+pub fn select<'a, T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: &str,
+    width: f32,
+    caption: &str,
+    value: &mut T,
+    choices: impl IntoIterator<Item = (T, &'a str)>,
+) {
+    let popup = ui.make_persistent_id(id);
+    let (r, response) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
+    if response.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup));
+    }
+    let open = ui.memory(|memory| memory.is_popup_open(popup));
+    let p = ui.painter();
+    pixel(
+        p,
+        r.shrink(1.),
+        if open || response.hovered() {
+            SIDE
+        } else {
+            PAPER
+        },
+        if open || response.has_focus() {
+            INK
+        } else {
+            EDGE
+        },
+        3.,
+    );
+    p.add(text_shape(
+        r.center(),
+        Align2::CENTER_CENTER,
+        fitted_text(p, width - 43., caption, bold(14.)),
+    ));
+    bit_icon(
+        p,
+        r.right_center() - vec2(19., 4.),
+        [0, 0, 0x7e, 0x3c, 0x18, 0, 0, 0],
+        1.,
+        INK,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, caption));
+    let direction = if r.bottom() + 160. > ui.ctx().screen_rect().bottom() {
+        egui::AboveOrBelow::Above
+    } else {
+        egui::AboveOrBelow::Below
+    };
+    egui::popup::popup_above_or_below_widget(
+        ui,
+        popup,
+        &response,
+        direction,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(200.)
+                .show(ui, |ui| {
+                    for (choice, label) in choices {
+                        let (row, response) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                        let p = ui.painter();
+                        let selected = *value == choice;
+                        if selected || response.hovered() || response.has_focus() {
+                            p.rect_filled(row, 0., SIDE);
+                        }
+                        p.add(text_shape(
+                            row.center(),
+                            Align2::CENTER_CENTER,
+                            fitted_text(p, row.width() - 10., label, bold(14.)),
+                        ));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                label,
+                            )
+                        });
+                        if response.clicked() {
+                            *value = choice;
+                            ui.memory_mut(|memory| memory.close_popup());
+                        }
+                    }
+                });
+        },
+    );
 }
 
 pub const NAV: [[u8; 8]; 3] = [
@@ -358,21 +573,21 @@ pub const ICONS: [(&str, [u8; 8]); 20] = [
 ];
 
 pub fn bit_icon(p: &egui::Painter, origin: egui::Pos2, bits: [u8; 8], size: f32, color: Color32) {
-    let origin = origin.round();
-    for (y, bits) in bits.into_iter().enumerate() {
+    p.add(bit_shape(origin.round(), bits, size, color));
+}
+
+pub fn bit_shape(origin: egui::Pos2, bits: [u8; 8], size: f32, color: Color32) -> Shape {
+    let mut mesh = egui::Mesh::default();
+    for (y, row) in bits.into_iter().enumerate() {
         for x in 0..8 {
-            if bits & (128 >> x) != 0 {
-                p.rect_filled(
-                    Rect::from_min_size(
-                        origin + vec2(x as f32 * size, y as f32 * size),
-                        vec2(size, size),
-                    ),
-                    0.,
-                    color,
-                );
+            if row & (128 >> x) != 0 {
+                let rect =
+                    Rect::from_min_size(origin + vec2(x as f32, y as f32) * size, vec2(size, size));
+                mesh.add_colored_rect(rect, color);
             }
         }
     }
+    Shape::mesh(mesh)
 }
 
 pub fn nav(ui: &mut Ui, i: usize, text: &str, selected: bool) -> Response {
@@ -387,23 +602,19 @@ pub fn nav(ui: &mut Ui, i: usize, text: &str, selected: bool) -> Response {
             3.,
         );
     }
-    bit_icon(
-        ui.painter(),
-        r.left_center() + vec2(11., -8.),
-        NAV[i],
-        2.,
-        INK,
-    );
-    ui.painter().text(
-        r.left_center() + vec2(36., 0.),
+    let p = ui.painter();
+    let title = fitted_text(p, r.width() - 35., text, bold(14.));
+    let group_width = 22. + title.mesh_bounds.width().max(0.);
+    let left = r.center().x - group_width / 2.;
+    bit_icon(p, pos2(left, r.center().y - 8.), NAV[i], 2., INK);
+    p.add(text_shape(
+        pos2(left + 22., r.center().y),
         Align2::LEFT_CENTER,
-        text,
-        bold(15.),
-        INK,
-    );
+        title,
+    ));
     if selected {
-        ui.painter().rect_filled(
-            Rect::from_center_size(r.right_center() - vec2(12., 0.), vec2(4., 9.)),
+        p.rect_filled(
+            Rect::from_center_size(pos2(r.center().x, r.bottom() - 4.), vec2(16., 3.)),
             0.,
             FACT,
         );

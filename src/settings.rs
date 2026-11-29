@@ -51,12 +51,11 @@ impl Schedule {
     fn ui(&mut self, ui: &mut Ui) {
         ui.label(theme::label("Расписание", 20.));
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.enabled, "Ежедневно");
+            theme::checkbox(ui, &mut self.enabled, "Ежедневно");
             ui.add_enabled(
                 self.enabled,
-                egui::TextEdit::singleline(&mut self.time)
-                    .desired_width(60.)
-                    .hint_text("ЧЧ:ММ"),
+                theme::centered_field(&mut self.time, 66., "ЧЧ:ММ")
+                    .font(egui::TextStyle::Monospace),
             );
             if theme::button(ui, "Применить", theme::SIDE).clicked() {
                 self.status = if self.enabled {
@@ -77,25 +76,24 @@ impl Schedule {
 
 impl App {
     pub fn settings_ui(&mut self, ui: &mut Ui) {
-        theme::tabs(
+        let active = theme::tabs(
             ui,
             &["Выгрузка для ИИ", "Бэкапы", "Импорт УлГТУ"],
             &mut self.settings.tab,
         );
-        ui.add_space(-8.);
         egui::ScrollArea::vertical()
             .id_salt(("settings", self.settings.tab))
             .show(ui, |ui| match self.settings.tab {
-                0 => self.export_ui(ui),
-                1 => self.backup_ui(ui),
-                _ => self.import_ui(ui),
+                0 => self.export_ui(ui, active),
+                1 => self.backup_ui(ui, active),
+                _ => self.import_ui(ui, active),
             });
     }
 
-    fn export_ui(&mut self, ui: &mut Ui) {
+    fn export_ui(&mut self, ui: &mut Ui, active: egui::Rect) {
         let state = &mut self.settings;
         let mut generate = false;
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             ui.label(theme::label("Выгрузка для ИИ", 26.));
             state.period.ui(ui, self.week);
             ui.columns(2, |columns| {
@@ -236,10 +234,10 @@ impl App {
         Ok([summary, csv])
     }
 
-    fn backup_ui(&mut self, ui: &mut Ui) {
+    fn backup_ui(&mut self, ui: &mut Ui, active: egui::Rect) {
         let state = &mut self.settings;
         let mut create = false;
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::label("Резервные копии", 26.));
                 create = theme::button(ui, "+ Создать копию", theme::SIDE).clicked();
@@ -343,9 +341,9 @@ impl App {
         }
     }
 
-    fn import_ui(&mut self, ui: &mut Ui) {
+    fn import_ui(&mut self, ui: &mut Ui, active: egui::Rect) {
         let state = &mut self.settings;
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             ui.label(theme::label("Расписание УлГТУ", 26.));
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {

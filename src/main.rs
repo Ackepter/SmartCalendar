@@ -100,7 +100,7 @@ impl App {
             theme::FACT,
         );
         ui.add_space(2.);
-        ui.label(theme::label("Умное\nрасписание", 23.));
+        ui.label(theme::label("Умное\nрасписание", 19.));
         ui.add_space(13.);
         for (i, name) in ["Календарь", "Активности", "Настройки"]
             .into_iter()
@@ -145,7 +145,7 @@ impl App {
                     let mut close = false;
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(error).color(egui::Color32::from_rgb(136, 42, 82)));
-                        close = ui.small_button("×").clicked();
+                        close = theme::button(ui, "×", theme::PAPER).clicked();
                     });
                     if close {
                         self.error = None;
@@ -247,7 +247,7 @@ mod tests {
         let out = frame(&ctx, &mut app, vec![]);
         let midnight = position(&out, "00:00");
         let late = position(&out, "24:00");
-        assert!(midnight.x > late.x);
+        assert!(midnight.x < late.x);
         let sunday = position(&out, "Воскресенье");
         assert!(sunday.y > position(&out, "Понедельник").y);
         let count = app.week_events.len();
@@ -270,6 +270,11 @@ mod tests {
         click(&ctx, &mut app, position(&out, "Настройки"));
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, position(&out, "Бэкапы"));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, position(&out, "Ежедневно"));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, position(&out, "Применить"));
+        position(&frame(&ctx, &mut app, vec![]), "Демо · ежедневно в 08:00");
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, position(&out, "+ Создать копию"));
         position(&frame(&ctx, &mut app, vec![]), "Копия 1");

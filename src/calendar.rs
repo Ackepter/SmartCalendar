@@ -2,9 +2,9 @@ use crate::{
     domain::{self, Activity, Event, DAY},
     theme, App,
 };
-use chrono::TimeDelta;
+use chrono::{NaiveDate, TimeDelta};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, PointerButton, Rect, Sense, Stroke, Ui,
+    self, pos2, vec2, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui,
 };
 
 const NOW: Color32 = Color32::from_rgb(250, 232, 241);
@@ -18,12 +18,52 @@ pub struct Calendar {
     viewport: Viewport,
     vertical: f32,
     drag: Option<Drag>,
-    landing: Option<(i64, f64)>,
+    landing: Option<Landing>,
 }
 
 struct Drag {
     event: Event,
     grab: i64,
+    day: NaiveDate,
+    origin: Rect,
+    anchor: Pos2,
+    began: f64,
+    frame_time: f64,
+    angle: f32,
+    motion: f32,
+}
+
+struct Landing {
+    id: i64,
+    day: NaiveDate,
+    began: f64,
+    from: Rect,
+    angle: f32,
+}
+
+const LIFT_TIME: f64 = 0.24;
+const LAND_TIME: f64 = 0.32;
+
+fn ease_out(fraction: f64) -> f32 {
+    let t = fraction.clamp(0., 1.) as f32;
+    1. - (1. - t).powi(3)
+}
+
+impl Drag {
+    fn pose(&mut self, pointer: Pos2, speed: f32, now: f64) -> (Rect, f32, f32) {
+        let phase = (now - self.began) / LIFT_TIME;
+        let lift = ease_out(phase);
+        let dt = (now - self.frame_time).clamp(0., 0.05) as f32;
+        self.frame_time = now;
+        let target = (speed / 700.).clamp(-1., 1.);
+        let approach = 1. - (-dt * 11.).exp();
+        self.motion += (target - self.motion) * approach;
+        let rocking = (((now - self.began) * 19.).sin() as f32) * self.motion.abs() * 0.024;
+        self.angle += (lift * (self.motion * 0.068 + rocking) - self.angle) * approach;
+        let follow = pointer - self.anchor;
+        let rect = self.origin.translate(follow - vec2(0., 14. * lift));
+        (rect, self.angle, lift)
+    }
 }
 
 struct Viewport {
@@ -47,17 +87,17 @@ impl Viewport {
     fn clamp(&mut self) {
         self.offset = self.offset.clamp(0., DAY as f32 - self.span());
     }
-    fn zoom(&mut self, multiplier: f32, fraction_from_right: f32) {
-        let minute = self.offset + self.span() * fraction_from_right;
+    fn zoom(&mut self, multiplier: f32, fraction_from_left: f32) {
+        let minute = self.offset + self.span() * fraction_from_left;
         self.scale = (self.scale * multiplier).clamp(1., 8.);
-        self.offset = minute - self.span() * fraction_from_right;
+        self.offset = minute - self.span() * fraction_from_left;
         self.clamp();
     }
     fn minute(&self, x: f32, track: Rect) -> f32 {
-        self.offset + ((track.right() - x) / track.width()).clamp(0., 1.) * self.span()
+        self.offset + ((x - track.left()) / track.width()).clamp(0., 1.) * self.span()
     }
     fn x(&self, minute: f32, track: Rect) -> f32 {
-        track.right() - track.width() * (minute - self.offset) / self.span()
+        track.left() + track.width() * (minute - self.offset) / self.span()
     }
 }
 
@@ -94,12 +134,13 @@ fn legend(ui: &mut Ui, activities: &[Activity]) {
 impl App {
     pub fn calendar_ui(&mut self, ui: &mut Ui) {
         let before = self.calendar.tab;
-        theme::tabs(ui, &["Запланировано", "Сделано"], &mut self.calendar.tab);
+        let active = theme::tabs(ui, &["Запланировано", "Сделано"], &mut self.calendar.tab);
         if before != self.calendar.tab {
+            self.calendar.drag = None;
+            self.calendar.landing = None;
             self.reload_week();
         }
-        ui.add_space(-8.);
-        theme::panel(ui, theme::PAPER, |ui| {
+        theme::page_panel(ui, active, |ui| {
             let previous = self.week;
             let now = domain::today();
             ui.horizontal_wrapped(|ui| {
@@ -173,16 +214,15 @@ impl App {
                 }
             });
             if self.week != previous {
+                self.calendar.drag = None;
+                self.calendar.landing = None;
                 self.reload_week();
             }
             ui.horizontal_wrapped(|ui| {
                 legend(ui, &self.activities);
                 if self.calendar.tab == 1 {
-                    ui.label(
-                        egui::RichText::new("·   ? По плану     ✓ Подтверждено")
-                            .size(12.)
-                            .color(theme::MUTED),
-                    );
+                    status_legend(ui, theme::PENDING, "По плану");
+                    status_legend(ui, theme::CHECK, "Подтверждено");
                 }
             });
             let height = (ui.available_height() - 22.).max(154.);
@@ -217,7 +257,7 @@ impl App {
                 self.calendar.vertical -= scroll.y;
             } else if shift || scroll.x.abs() > scroll.y.abs() {
                 let movement = if scroll.x != 0. { scroll.x } else { scroll.y };
-                zoom.offset += movement * zoom.span() / track.width();
+                zoom.offset -= movement * zoom.span() / track.width();
             } else if scroll.y != 0. || gesture != 1. {
                 // egui already interprets Ctrl + wheel as a zoom gesture.
                 let by = if gesture != 1. {
@@ -225,7 +265,7 @@ impl App {
                 } else {
                     (scroll.y * 0.008).exp()
                 };
-                zoom.zoom(by, (track.right() - p.x) / track.width());
+                zoom.zoom(by, (p.x - track.left()) / track.width());
             }
         }
         let pan = ui.input(|i| {
@@ -238,15 +278,14 @@ impl App {
             }
         });
         if pan != 0. {
-            zoom.offset += pan * zoom.span() / track.width();
+            zoom.offset -= pan * zoom.span() / track.width();
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         zoom.clamp();
 
         let painter = ui.painter_at(frame);
-        theme::pixel(&painter, frame, theme::PAPER, theme::EDGE, 4.);
         painter.rect_filled(
-            Rect::from_min_max(frame.min + vec2(2., 5.), pos2(frame.right() - 2., time_top)),
+            Rect::from_min_max(frame.min, pos2(frame.right(), time_top)),
             0.,
             TIME_BG,
         );
@@ -263,8 +302,10 @@ impl App {
             .into_iter()
             .find(|m| pixels_per_hour * *m as f32 / 60. >= 50.)
             .unwrap_or(720);
-        let ticks: Vec<_> = (0..=DAY)
+        let ticks: Vec<_> = (0..DAY)
             .step_by(increment)
+            .filter(|m| DAY - m >= increment as i64 / 2)
+            .chain(std::iter::once(DAY))
             .filter_map(|m| {
                 let x = zoom.x(m as f32, track);
                 (x >= left - 0.01 && x <= right + 0.01).then_some((m, x))
@@ -281,17 +322,19 @@ impl App {
         }
 
         let now = ui.input(|i| i.time);
-        if self.calendar.landing.is_some_and(|(_, t)| now - t >= 0.22) {
+        if self
+            .calendar
+            .landing
+            .as_ref()
+            .is_some_and(|landing| now - landing.began >= LAND_TIME)
+        {
             self.calendar.landing = None;
         }
         let base_height = ((frame.bottom() - time_top - 3.) / 7.).max(17.);
         let today = domain::today();
         let mut open = None;
         let mut destination = None;
-        let body = Rect::from_min_max(
-            pos2(frame.left() + 2., time_top),
-            pos2(frame.right() - 2., frame.bottom() - 2.),
-        );
+        let body = Rect::from_min_max(pos2(frame.left(), time_top), frame.right_bottom());
         let rows: Vec<_> = (0..7)
             .map(|i| {
                 let date = self.week + TimeDelta::days(i as i64);
@@ -388,8 +431,8 @@ impl App {
 
                 let lane_height = ((row.height() - 5.) / count as f32).clamp(14., 39.);
                 for (event, lane) in cards {
-                    let x1 = zoom.x((event.end - start).min(DAY) as f32, track);
-                    let x2 = zoom.x((event.start - start).max(0) as f32, track);
+                    let x1 = zoom.x((event.start - start).max(0) as f32, track);
+                    let x2 = zoom.x((event.end - start).min(DAY) as f32, track);
                     if x2 <= left || x1 >= right {
                         continue;
                     }
@@ -412,33 +455,57 @@ impl App {
                     let Some(a) = self.activities.iter().find(|a| a.id == event.activity) else {
                         continue;
                     };
-                    let lifted = self
-                        .calendar
-                        .landing
-                        .filter(|(id, _)| *id == event.id)
-                        .map_or(0., |(_, t)| (4. * (1. - (now - t) / 0.22)) as f32);
-                    if lifted > 0. {
-                        ui.ctx().request_repaint();
-                    }
-                    event_card(
-                        &ui.painter()
-                            .with_clip_rect(time_row.intersect(ui.clip_rect())),
-                        card.translate(vec2(0., -lifted)),
-                        a,
-                        event,
-                        fact,
-                        response.hovered(),
-                    );
                     if response.clicked() {
                         open = Some((Some(event.clone()), event.start));
                     }
                     if response.drag_started_by(PointerButton::Primary) {
-                        if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                        if let Some(anchor) = ui.input(|i| i.pointer.press_origin()) {
+                            self.calendar.landing = None;
                             self.calendar.drag = Some(Drag {
                                 event: event.clone(),
-                                grab: to_time(p.x) - event.start,
+                                grab: to_time(anchor.x) - event.start,
+                                day: date,
+                                origin: card,
+                                anchor,
+                                began: now,
+                                frame_time: now,
+                                angle: 0.,
+                                motion: 0.,
                             });
                         }
+                    }
+                    let held = self
+                        .calendar
+                        .drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.event.id == event.id && drag.day == date);
+                    let clip = ui
+                        .painter()
+                        .with_clip_rect(time_row.intersect(ui.clip_rect()));
+                    if let Some(landing) = self
+                        .calendar
+                        .landing
+                        .as_ref()
+                        .filter(|landing| landing.id == event.id && landing.day == date)
+                    {
+                        let eased = ease_out((now - landing.began) / LAND_TIME);
+                        let area = Rect::from_min_max(
+                            landing.from.min.lerp(card.min, eased),
+                            landing.from.max.lerp(card.max, eased),
+                        );
+                        let overlay = drag_layer(ui, frame);
+                        paint_moving_card(
+                            &overlay,
+                            area,
+                            a,
+                            event,
+                            fact,
+                            landing.angle * (1. - eased),
+                            1. - eased,
+                        );
+                        ui.ctx().request_repaint();
+                    } else if !held {
+                        clip.add(event_card(&clip, card, a, event, fact, response.hovered()));
                     }
                     let status = if event.fact {
                         "Подтверждено"
@@ -466,91 +533,89 @@ impl App {
                         .filter(|p| time_row.contains(*p) && body.contains(*p))
                     {
                         let new = to_time(p.x) - drag.grab;
+                        destination = Some((new, date));
                         let end = new + drag.event.end - drag.event.start;
-                        destination = Some(new);
-                        let x1 = zoom.x((end - start) as f32, track).clamp(left, right);
-                        let x2 = zoom.x((new - start) as f32, track).clamp(left, right);
+                        let x1 = zoom.x((new - start) as f32, track).clamp(left, right);
+                        let x2 = zoom.x((end - start) as f32, track).clamp(left, right);
                         let preview = Rect::from_min_max(
-                            pos2(x1, row.bottom() - 8.),
+                            pos2(x1, row.bottom() - 7.),
                             pos2(x2, row.bottom() - 3.),
                         );
                         ui.painter().rect_filled(preview, 0., theme::FACT);
-                        let overlay = ui.ctx().layer_painter(egui::LayerId::new(
-                            egui::Order::Tooltip,
-                            egui::Id::new("event-drag"),
-                        ));
-                        let title = format!("{} — {}", domain::time_at(new), domain::time_at(end));
-                        let speed = ui.input(|i| i.pointer.velocity().x).clamp(-600., 600.) * 0.008;
-                        let r = Rect::from_min_size(
-                            pos2(
-                                (p.x - 24. + speed).clamp(frame.left() + 2., frame.right() - 153.),
-                                (p.y - 48.).max(frame.top() + 1.),
-                            ),
-                            vec2(148., 38.),
-                        );
-                        theme::pixel(
-                            &overlay,
-                            r.translate(vec2(3., 3.)),
-                            theme::EDGE,
-                            theme::EDGE,
-                            3.,
-                        );
-                        if let Some(a) =
-                            self.activities.iter().find(|a| a.id == drag.event.activity)
-                        {
-                            let (fill, edge) = theme::swatch(a.id, a.swatch);
-                            theme::pixel(&overlay, r, fill, edge, 3.);
-                            theme::bit_icon(
-                                &overlay,
-                                r.min + vec2(8., 7.),
-                                theme::ICONS[a.icon].1,
-                                1.,
-                                theme::INK,
-                            );
-                            theme::line(
-                                &overlay,
-                                Rect::from_min_max(
-                                    r.min + vec2(21., 3.),
-                                    pos2(r.right() - 5., r.top() + 19.),
-                                ),
-                                &a.name,
-                                theme::bold(12.),
-                            );
-                        }
-                        overlay.text(
-                            r.left_top() + vec2(21., 26.),
-                            Align2::LEFT_CENTER,
-                            title,
-                            FontId::monospace(12.),
-                            theme::INK,
-                        );
                     }
                 }
             }
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked()) {
-            self.calendar.drag = None;
-        }
-        if ui.input(|i| i.pointer.button_released(PointerButton::Primary)) {
-            if let (Some(drag), Some(start)) = (self.calendar.drag.take(), destination) {
-                if start != drag.event.start {
-                    let mut record = drag.event;
-                    record.end = start + record.end - record.start;
-                    record.start = start;
-                    if fact && !record.fact {
-                        record.source = Some(record.id);
-                        record.id = 0;
-                        record.fact = true;
-                    }
-                    match self.db.save_event(&record, None) {
-                        Ok(id) => {
-                            self.calendar.landing = Some((id, now));
-                            self.catalogue.invalidate();
-                            self.reload_week();
+        let (pointer, speed, released, canceled) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.velocity().x,
+                i.pointer.button_released(PointerButton::Primary),
+                i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked() || !i.focused,
+            )
+        });
+        if let Some(mut drag) = self.calendar.drag.take() {
+            let (area, angle, lift) = drag.pose(pointer.unwrap_or(drag.anchor), speed, now);
+            if released || canceled {
+                let mut target_id = drag.event.id;
+                let mut target_day = drag.day;
+                if let Some((start, day)) = destination.filter(|_| !canceled) {
+                    if start != drag.event.start {
+                        let mut record = drag.event;
+                        record.end = start + record.end - record.start;
+                        record.start = start;
+                        if fact && !record.fact {
+                            record.source = Some(record.id);
+                            record.id = 0;
+                            record.fact = true;
                         }
-                        Err(err) => self.fail(err),
+                        match self.db.save_event(&record, None) {
+                            Ok(id) => {
+                                target_id = id;
+                                target_day = day;
+                                self.catalogue.invalidate();
+                                self.reload_week();
+                            }
+                            Err(err) => self.fail(err),
+                        }
                     }
                 }
+                self.calendar.landing = Some(Landing {
+                    id: target_id,
+                    day: target_day,
+                    began: now,
+                    from: area,
+                    angle,
+                });
+                ui.ctx().request_repaint();
+            } else {
+                let overlay = drag_layer(ui, frame);
+                if let Some(activity) = self.activities.iter().find(|a| a.id == drag.event.activity)
+                {
+                    paint_moving_card(&overlay, area, activity, &drag.event, fact, angle, lift);
+                }
+                if let Some((start, _)) = destination {
+                    let end = start + drag.event.end - drag.event.start;
+                    let title = format!("{} — {}", domain::time_at(start), domain::time_at(end));
+                    let galley = overlay.layout_no_wrap(title, FontId::monospace(12.), theme::INK);
+                    let width = galley.size().x + 21.;
+                    let x = area
+                        .center()
+                        .x
+                        .clamp(frame.left() + width / 2., frame.right() - width / 2.);
+                    let y = (area.top() - 15.).max(frame.top() + 12.);
+                    let badge = Rect::from_center_size(pos2(x, y), vec2(width, 23.));
+                    theme::pixel(&overlay, badge, theme::PAPER, theme::EDGE, 2.);
+                    overlay.add(theme::text_shape(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        galley,
+                    ));
+                }
+                if lift < 1. || angle.abs() > 0.001 || drag.motion.abs() > 0.015 {
+                    ui.ctx().request_repaint();
+                }
+                self.calendar.drag = Some(drag);
             }
         }
         if let Some((event, start)) = open {
@@ -559,14 +624,97 @@ impl App {
     }
 }
 
+fn status_legend(ui: &mut Ui, icon: [u8; 8], label: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        let (r, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
+        theme::bit_icon(
+            ui.painter(),
+            r.center() - vec2(4., 4.),
+            icon,
+            1.,
+            theme::MUTED,
+        );
+        ui.label(egui::RichText::new(label).size(12.).color(theme::MUTED));
+    });
+}
+
+fn drag_layer(ui: &Ui, frame: Rect) -> egui::Painter {
+    ui.ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("event-drag"),
+        ))
+        .with_clip_rect(frame)
+}
+
+fn paint_moving_card(
+    p: &egui::Painter,
+    rect: Rect,
+    activity: &Activity,
+    event: &Event,
+    fact: bool,
+    angle: f32,
+    lift: f32,
+) {
+    let mut shadow = theme::pixel_shapes(
+        rect.translate(vec2(4., 5.) * lift),
+        Color32::from_black_alpha((38. * lift) as u8),
+        Color32::TRANSPARENT,
+        2.5,
+    );
+    let mut card = event_card(p, rect, activity, event, fact, false);
+    let origin = rect.center();
+    let rotation = egui::emath::Rot2::from_angle(angle);
+    rotate_card(&mut shadow, origin, rotation, angle);
+    rotate_card(&mut card, origin, rotation, angle);
+    p.extend([shadow, card]);
+}
+
+fn rotate_card(shape: &mut Shape, center: Pos2, rotation: egui::emath::Rot2, angle: f32) {
+    if angle.abs() < 0.0001 {
+        return;
+    }
+    let turn = |p| center + rotation * (p - center);
+    match shape {
+        Shape::Vec(items) => {
+            for item in items {
+                rotate_card(item, center, rotation, angle);
+            }
+        }
+        Shape::Rect(original) => {
+            let r = original.rect;
+            let points = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ]
+            .map(turn);
+            *shape = Shape::convex_polygon(points.into(), original.fill, Stroke::NONE);
+        }
+        Shape::Mesh(mesh) => std::sync::Arc::make_mut(mesh)
+            .vertices
+            .iter_mut()
+            .for_each(|vertex| vertex.pos = turn(vertex.pos)),
+        Shape::Path(path) => path.points.iter_mut().for_each(|p| *p = turn(*p)),
+        Shape::LineSegment { points, .. } => points.iter_mut().for_each(|p| *p = turn(*p)),
+        Shape::Text(text) => {
+            text.pos = turn(text.pos);
+            text.angle = angle;
+        }
+        _ => {}
+    }
+}
+
 fn event_card(
-    painter: &egui::Painter,
+    p: &egui::Painter,
     card: Rect,
     activity: &Activity,
     event: &Event,
     fact_tab: bool,
     hover: bool,
-) {
+) -> Shape {
     let (color, border) = theme::swatch(activity.id, activity.swatch);
     let pending = fact_tab && !event.fact;
     let fill = if pending {
@@ -577,88 +725,205 @@ fn event_card(
         color
     };
     let outline = if hover { theme::INK } else { border };
-    theme::pixel(painter, card, fill, outline, 2.5);
+    let mut shapes = vec![theme::pixel_shapes(card, fill, outline, 2.5)];
     if card.width() >= 9. {
         let bar = if event.fact { theme::FACT } else { border };
-        painter.rect_filled(
+        shapes.push(Shape::rect_filled(
             Rect::from_min_max(
                 card.left_top() + vec2(3., 4.),
                 pos2(card.left() + 5., card.bottom() - 4.),
             ),
             0.,
             bar,
-        );
+        ));
     }
     if pending && card.width() >= 16. {
         for x in (card.left() as i32 + 6..card.right() as i32 - 4).step_by(6) {
-            painter.hline(x as f32..=x as f32 + 3., card.bottom() - 2., (1., outline));
+            let y = card.bottom() - 2.;
+            shapes.push(Shape::line_segment(
+                [pos2(x as f32, y), pos2(x as f32 + 3., y)],
+                Stroke::new(1_f32, outline),
+            ));
         }
     }
-    let clip = painter.with_clip_rect(card.shrink(2.).intersect(painter.clip_rect()));
-    if card.width() >= 22. {
-        let center = card.left_center() + vec2(8., 0.);
-        if fact_tab {
-            clip.text(
-                center,
-                Align2::LEFT_CENTER,
-                if pending { "?" } else { "✓" },
-                FontId::proportional(13.),
-                theme::INK,
-            );
+    if card.width() >= 15. {
+        let center = card.center();
+        let icon_size = if card.height() > 23. && card.width() >= 42. {
+            1.5
         } else {
-            theme::bit_icon(
-                &clip,
-                center - vec2(0., 4.),
-                theme::ICONS[activity.icon].1,
-                1.,
-                theme::INK,
-            );
-        }
-        if card.width() >= 43. {
-            let second_line = card.height() >= 32. && card.width() > 83.;
-            let y = center.y + if second_line { -5. } else { 0. };
-            theme::line(
-                &clip,
-                Rect::from_min_max(
-                    pos2(center.x + 13., y - 8.),
-                    pos2(card.right() - 4., y + 8.),
-                ),
+            1.
+        };
+        let icon_width = icon_size * 8.;
+        let status = fact_tab && card.width() >= 33.;
+        let status_width = if status { 11. } else { 0. };
+        let room = card.width() - icon_width - status_width - 15.;
+        let name = (room >= 22.).then(|| {
+            theme::fitted_text(
+                p,
+                room,
                 &activity.name,
-                theme::bold(12.),
-            );
-            if second_line {
-                clip.text(
-                    center + vec2(13., 9.),
-                    Align2::LEFT_CENTER,
-                    format!(
-                        "{}–{}",
-                        domain::time_at(event.start),
-                        domain::time_at(event.end)
-                    ),
-                    FontId::monospace(10.),
-                    theme::INK,
-                );
-            }
+                theme::bold(if card.width() >= 108. { 13. } else { 12. }),
+            )
+        });
+        let times = format!(
+            "{}—{}",
+            domain::time_at(event.start),
+            domain::time_at(event.end)
+        );
+        let time = p.layout_no_wrap(times, FontId::monospace(11.), theme::INK);
+        let two_lines =
+            name.is_some() && card.height() >= 30. && time.size().x < card.width() - 14.;
+        let title_y = center.y - if two_lines { 7. } else { 0. };
+        let title_width = name
+            .as_ref()
+            .map_or(0., |g| g.mesh_bounds.width().max(0.) + 5.);
+        let group = icon_width + title_width + status_width;
+        let left = center.x - group / 2.;
+        shapes.push(theme::bit_shape(
+            pos2(left, title_y - icon_width / 2.),
+            theme::ICONS[activity.icon].1,
+            icon_size,
+            theme::INK,
+        ));
+        if let Some(name) = name {
+            shapes.push(theme::text_shape(
+                pos2(left + icon_width + 5., title_y),
+                Align2::LEFT_CENTER,
+                name,
+            ));
+        }
+        if two_lines {
+            shapes.push(theme::text_shape(
+                center + vec2(0., 8.),
+                Align2::CENTER_CENTER,
+                time,
+            ));
+        }
+        if status {
+            let (bits, ink) = if pending {
+                (theme::PENDING, outline)
+            } else {
+                (theme::CHECK, theme::INK)
+            };
+            shapes.push(theme::bit_shape(
+                pos2(left + group - 8., title_y - 4.),
+                bits,
+                1.,
+                ink,
+            ));
         }
     }
+    Shape::Vec(shapes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn zoom_keeps_minute_beneath_cursor_and_full_day_has_reversed_axis() {
+    fn zoom_keeps_minute_beneath_cursor_and_full_day_reads_left_to_right() {
         let mut view = Viewport::default();
         let track = Rect::from_min_max(pos2(100., 0.), pos2(700., 400.));
         assert_eq!(
             [0., 720., 1440.].map(|m| view.x(m, track)),
-            [700., 400., 100.]
+            [100., 400., 700.]
         );
         let x = 460.;
         let before = view.minute(x, track);
-        view.zoom(3., (track.right() - x) / track.width());
+        view.zoom(3., (x - track.left()) / track.width());
         assert!((view.minute(x, track) - before).abs() < 0.001);
         view.zoom(0.01, 0.5);
         assert_eq!((view.scale, view.offset), (1., 0.));
+    }
+
+    #[test]
+    fn drag_lifts_rocks_lands_and_preserves_duration() {
+        use egui::{Event as Input, Modifiers, RawInput};
+
+        fn frame(
+            ctx: &egui::Context,
+            app: &mut App,
+            time: f64,
+            events: Vec<Input>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250., 760.))),
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        }
+
+        fn card_title(shape: &Shape) -> Option<Pos2> {
+            match shape {
+                Shape::Vec(children) => children.iter().find_map(card_title),
+                Shape::Text(text) if text.galley.job.text == "Работа" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = App::new().unwrap();
+        let date = app.week;
+        let original = app
+            .week_events
+            .iter()
+            .find(|e| e.activity == 5 && e.start == domain::at(date, 810))
+            .unwrap()
+            .clone();
+        let view = frame(&ctx, &mut app, 0., vec![]);
+        let origin = view
+            .shapes
+            .iter()
+            .find_map(|item| {
+                if let Shape::Vec(_) = &item.shape {
+                    card_title(&item.shape)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let click = |pos, pressed| Input::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            &mut app,
+            0.01,
+            vec![Input::PointerMoved(origin), click(origin, true)],
+        );
+        let first = origin + vec2(20., 0.);
+        frame(&ctx, &mut app, 0.04, vec![Input::PointerMoved(first)]);
+        let held = app.calendar.drag.as_ref().expect("карточка захвачена");
+        assert_eq!(held.event.id, original.id);
+        assert_eq!(held.angle, 0.);
+        let second = origin + vec2(52., 12.);
+        frame(&ctx, &mut app, 0.09, vec![Input::PointerMoved(second)]);
+        let held = app.calendar.drag.as_mut().unwrap();
+        let (pos, angle, lift) = held.pose(second, 0., 0.09);
+        assert!(angle.abs() > 0.001);
+        assert!(lift > 0. && lift < 1.);
+        assert!(pos.top() < held.origin.top() + 12.);
+
+        frame(&ctx, &mut app, 0.14, vec![click(second, false)]);
+        assert!(app.calendar.drag.is_none());
+        assert!(app.calendar.landing.is_some());
+        let moved = app
+            .week_events
+            .iter()
+            .find(|e| e.id == original.id)
+            .unwrap();
+        assert!(moved.start > original.start);
+        assert_eq!(moved.end - moved.start, original.end - original.start);
+        frame(&ctx, &mut app, 0.59, vec![]);
+        assert!(app.calendar.landing.is_none());
     }
 }
