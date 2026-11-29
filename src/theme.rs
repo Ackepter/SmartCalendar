@@ -75,28 +75,14 @@ pub fn install(ctx: &egui::Context) {
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts
         .families
-        .entry(bold_family.clone())
+        .entry(bold_family)
         .or_default()
         .extend(fallback);
-    if let Some(bytes) = modula_font() {
-        fonts
-            .font_data
-            .insert("Modula".into(), egui::FontData::from_owned(bytes).into());
-        for family in [FontFamily::Proportional, FontFamily::Monospace, bold_family] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, "Modula".into());
-        }
-    }
     ctx.set_fonts(fonts);
     ctx.tessellation_options_mut(|options| {
         options.feathering = false;
         options.prerasterized_discs = false;
     });
-    ctx.on_end_pass("crisp font atlas", std::sync::Arc::new(upload_crisp_font));
-
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::light();
     let v = &mut style.visuals;
@@ -138,44 +124,6 @@ pub fn install(ctx: &egui::Context) {
         .text_styles
         .insert(TextStyle::Monospace, FontId::monospace(14.));
     ctx.set_style(style);
-}
-
-fn upload_crisp_font(ctx: &egui::Context) {
-    // Upload only new glyphs and preserve the atlas coordinates used by egui.
-    if let Some(mut delta) = ctx.fonts(egui::text::Fonts::font_image_delta) {
-        if let egui::ImageData::Font(image) = &mut delta.image {
-            for pixel in &mut image.pixels {
-                *pixel = if *pixel >= 0.40 { 1. } else { 0. };
-            }
-        }
-        delta.options = egui::TextureOptions::NEAREST;
-        ctx.tex_manager()
-            .write()
-            .set(egui::TextureId::default(), delta);
-    }
-}
-
-fn modula_font() -> Option<Vec<u8>> {
-    use std::{env, fs, path::PathBuf};
-    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let windows = env::var_os("WINDIR").map(PathBuf::from);
-    let folders = [
-        env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(PathBuf::from)),
-        local
-            .as_ref()
-            .map(|p| p.join("SmartCalendar").join("Fonts")),
-        local
-            .as_ref()
-            .map(|p| p.join("Microsoft").join("Windows").join("Fonts")),
-        windows.as_ref().map(|p| p.join("Fonts")),
-    ];
-    folders
-        .into_iter()
-        .flatten()
-        .flat_map(|p| ["Modula.otf", "Modula.ttf"].map(|name| p.join(name)))
-        .find_map(|path| fs::read(path).ok())
 }
 
 pub fn bold(size: f32) -> FontId {
@@ -659,7 +607,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glyph_updates_remain_binary_at_integral_and_fractional_display_scales() {
+    fn text_uses_standard_smoothing_and_shape_edges_stay_sharp() {
         for scale in [1., 1.25, 1.5, 2.] {
             let ctx = egui::Context::default();
             install(&ctx);
@@ -674,11 +622,14 @@ mod tests {
                     .iter()
                     .find(|(id, _)| *id == egui::TextureId::default())
                     .unwrap();
-                assert_eq!(delta.options, egui::TextureOptions::NEAREST);
+                assert_eq!(delta.options, egui::TextureOptions::LINEAR);
+                assert!(!ctx.tessellation_options(|options| options.feathering));
                 let egui::ImageData::Font(image) = &delta.image else {
                     panic!("font texture expected");
                 };
-                assert!(image.pixels.iter().all(|&alpha| alpha == 0. || alpha == 1.));
+                assert!(image.pixels.contains(&0.));
+                assert!(image.pixels.contains(&1.));
+                assert!(image.pixels.iter().any(|&alpha| alpha > 0. && alpha < 1.));
             }
         }
     }

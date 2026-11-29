@@ -562,7 +562,9 @@ fn activity_tree(
                     });
                     disclosure.on_hover_text(caption);
                 }
-                let sq = Rect::from_center_size(r.left_center() + vec2(48., 0.), vec2(26., 26.));
+                let icon_center = if depth > 0 && !has_children { 22. } else { 48. };
+                let sq =
+                    Rect::from_center_size(r.left_center() + vec2(icon_center, 0.), vec2(26., 26.));
                 theme::pixel(ui.painter(), sq, fill, edge, 2.);
                 theme::bit_icon(
                     ui.painter(),

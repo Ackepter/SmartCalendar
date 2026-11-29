@@ -93,7 +93,7 @@ impl App {
             theme::FACT,
         );
         ui.add_space(2.);
-        ui.label(theme::label("Умное\nрасписание", 19.));
+        ui.label(theme::label("Умное\nрасписание", 23.));
         ui.add_space(13.);
         for (i, name) in ["Календарь", "Активности", "Настройки"]
             .into_iter()
@@ -334,6 +334,22 @@ mod tests {
         click(&ctx, &mut app, arrow);
         let output = frame(&ctx, &mut app, vec![]);
         assert!(visible(&output));
+        let child_icon_fill = theme::swatch(6, None).0;
+        let child_icon_left = output
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                Shape::Mesh(mesh) => mesh
+                    .vertices
+                    .iter()
+                    .filter(|v| v.color == child_icon_fill)
+                    .map(|v| v.pos.x)
+                    .min_by(f32::total_cmp),
+                _ => None,
+            })
+            .min_by(f32::total_cmp)
+            .expect("фон иконки подактивности");
+        assert!((child_icon_left - (start + 21. + 10.)).abs() < 2.);
         click(&ctx, &mut app, arrow);
         let output = frame(&ctx, &mut app, vec![]);
         assert!(!visible(&output));
